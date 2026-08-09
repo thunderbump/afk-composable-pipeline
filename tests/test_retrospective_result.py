@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from afk.jsonutil import canonical_json  # noqa: E402
 from afk.retrospective_result import (  # noqa: E402
+    RETROSPECTIVE_RESULT_SCHEMA_VERSION,
     RetrospectiveResultError,
     normalize_retrospective_result,
 )
@@ -84,6 +85,22 @@ class RetrospectiveResultTest(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertEqual(first, result)
+
+    def test_wrong_result_schema_version_is_rejected(self):
+        result = {
+            "schema_version": RETROSPECTIVE_RESULT_SCHEMA_VERSION + 1,
+            "run_id": "run-001",
+            "terminal_outcome": "attention_required",
+            "summary": "No actionable process findings.",
+            "process_findings": [],
+            "improvement_proposals": [],
+        }
+
+        with self.assertRaisesRegex(
+            RetrospectiveResultError,
+            "retrospective result is invalid",
+        ):
+            normalize_retrospective_result(self.summary(), result)
 
     def test_populated_result_accepts_resolvable_event_json_and_text_citations(self):
         result = {

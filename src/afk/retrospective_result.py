@@ -15,6 +15,7 @@ from afk.run_summary import (
 
 
 COLLECTION_LIMIT = 32
+RETROSPECTIVE_RESULT_SCHEMA_VERSION = 1
 CATEGORIES = (
     "orchestration",
     "implementation",
@@ -93,7 +94,7 @@ def normalize_retrospective_result(
         not isinstance(result, dict)
         or set(result) != RESULT_KEYS
         or type(result.get("schema_version")) is not int
-        or result["schema_version"] != 1
+        or result["schema_version"] != RETROSPECTIVE_RESULT_SCHEMA_VERSION
         or result.get("run_id") != summary["run"]["run_id"]
         or result.get("terminal_outcome") != summary["episode"]["state"]
         or not _text(result.get("summary"))

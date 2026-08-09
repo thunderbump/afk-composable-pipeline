@@ -22,6 +22,7 @@ from afk.retrospective_result import (
     CATEGORIES,
     CONFIDENCE,
     PRIORITIES,
+    RETROSPECTIVE_RESULT_SCHEMA_VERSION,
     SCOPES,
     RetrospectiveResultError,
     normalize_retrospective_result,
@@ -38,6 +39,85 @@ AUTH_DESCRIPTOR_MINIMUM = 200
 RETROSPECTIVE_OUTPUT_BYTE_LIMIT = 64 * 1024 * 1024
 PROCESS_CLEANUP_SECONDS = 1
 ANALYSIS_STATUS_BYTE_LIMIT = 32
+RETROSPECTIVE_SCHEMA_FILENAME = "retrospective-result-schema.json"
+RETROSPECTIVE_OUTPUT_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "schema_version",
+        "run_id",
+        "terminal_outcome",
+        "summary",
+        "process_findings",
+        "improvement_proposals",
+    ],
+    "properties": {
+        "schema_version": {
+            "type": "integer",
+            "const": RETROSPECTIVE_RESULT_SCHEMA_VERSION,
+        },
+        "run_id": {"type": "string"},
+        "terminal_outcome": {"enum": ["attention_required", "completed"]},
+        "summary": {"type": "string"},
+        "process_findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "id",
+                    "category",
+                    "title",
+                    "evidence",
+                    "impact",
+                    "confidence",
+                ],
+                "properties": {
+                    "id": {"type": "string"},
+                    "category": {"enum": list(CATEGORIES)},
+                    "title": {"type": "string"},
+                    "evidence": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                    },
+                    "impact": {"type": "string"},
+                    "confidence": {"enum": list(CONFIDENCE)},
+                },
+            },
+        },
+        "improvement_proposals": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "id",
+                    "addresses",
+                    "scope",
+                    "priority",
+                    "title",
+                    "rationale",
+                    "suggested_change",
+                    "requires_human_decision",
+                ],
+                "properties": {
+                    "id": {"type": "string"},
+                    "addresses": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "scope": {"enum": list(SCOPES)},
+                    "priority": {"enum": list(PRIORITIES)},
+                    "title": {"type": "string"},
+                    "rationale": {"type": "string"},
+                    "suggested_change": {"type": "string"},
+                    "requires_human_decision": {"type": "boolean", "const": True},
+                },
+            },
+        },
+    },
+}
 _EXEC_GUARD = """
 import ctypes
 import os
@@ -105,7 +185,8 @@ def _prompt_list(values: Sequence[str]) -> str:
 
 RETROSPECTIVE_PROMPT = (
     "Analyze only the canonical Run Summary supplied on stdin. Return only one "
-    "JSON object with schema_version, run_id, terminal_outcome, summary, "
+    f"JSON object with schema_version={RETROSPECTIVE_RESULT_SCHEMA_VERSION}, "
+    "run_id, terminal_outcome, summary, "
     "process_findings, and improvement_proposals. A finding has id, category, "
     "title, evidence, impact, and confidence; cite only artifacts and positions "
     "resolvable through citation_manifest. A proposal has id, addresses, scope, "
@@ -622,6 +703,8 @@ def _contained_command() -> list[str]:
         "--skip-git-repo-check",
         "--color",
         "never",
+        "--output-schema",
+        RETROSPECTIVE_SCHEMA_FILENAME,
         RETROSPECTIVE_PROMPT,
     ]
 
@@ -845,6 +928,12 @@ def _prepare_private_runtime(root: Path) -> dict[str, Any]:
     temporary = root / "tmp"
     for path in (home, codex_home, workspace, temporary):
         path.mkdir(mode=0o700)
+    schema = workspace / RETROSPECTIVE_SCHEMA_FILENAME
+    schema.write_text(
+        canonical_json(RETROSPECTIVE_OUTPUT_SCHEMA) + "\n",
+        encoding="utf-8",
+    )
+    schema.chmod(0o600)
     config = codex_home / "config.toml"
     config.write_text(_runtime_config(), encoding="utf-8")
     config.chmod(0o600)

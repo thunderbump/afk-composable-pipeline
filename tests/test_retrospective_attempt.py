@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import afk.retrospective_attempt as retrospective_attempt_module  # noqa: E402
 from afk.retrospective_attempt import (  # noqa: E402
+    RETROSPECTIVE_OUTPUT_SCHEMA,
     RETROSPECTIVE_PERMISSION_PROFILE,
     RETROSPECTIVE_PROMPT,
     RETROSPECTIVE_TIMEOUT_SECONDS,
@@ -31,11 +32,12 @@ from afk.retrospective_result import (  # noqa: E402
     CATEGORIES,
     CONFIDENCE,
     PRIORITIES,
+    RETROSPECTIVE_RESULT_SCHEMA_VERSION,
     SCOPES,
     normalize_retrospective_result,
 )
 from afk.run_store import RunStore, RunStoreBusy, RunStoreError  # noqa: E402
-from afk.run_summary import build_run_summary  # noqa: E402
+from afk.run_summary import RUN_SUMMARY_SCHEMA_VERSION, build_run_summary  # noqa: E402
 
 
 BASE_SHA = "a" * 40
@@ -1769,6 +1771,39 @@ class RetrospectiveAttemptTest(unittest.TestCase):
                         normalize_retrospective_result(summary, analysis),
                         analysis,
                     )
+
+    def test_analyzer_pins_result_v1_while_accepting_run_summary_v2(self):
+        self.assertEqual(RUN_SUMMARY_SCHEMA_VERSION, 2)
+        self.assertEqual(RETROSPECTIVE_RESULT_SCHEMA_VERSION, 1)
+        self.assertIn(
+            f"schema_version={RETROSPECTIVE_RESULT_SCHEMA_VERSION}",
+            RETROSPECTIVE_PROMPT,
+        )
+        self.assertEqual(
+            RETROSPECTIVE_OUTPUT_SCHEMA["properties"]["schema_version"]["const"],
+            RETROSPECTIVE_RESULT_SCHEMA_VERSION,
+        )
+
+        analysis = self.empty_analysis(summary="Run Summary v2 produced result v1.")
+        self.analyzer(f"print({json.dumps(json.dumps(analysis))})")
+
+        outcome = run_retrospective_attempt(
+            self.store,
+            "run-001",
+            episode_sequence=2,
+        )
+
+        self.assertEqual(outcome["status"], "empty")
+        evidence = retrospective_evidence_identity(
+            self.store, "run-001", episode_sequence=2
+        )
+        sealed = self.evidence_json(evidence, "analysis.json")
+        self.assertEqual(
+            sealed["schema_version"], RETROSPECTIVE_RESULT_SCHEMA_VERSION
+        )
+        command = self.evidence_json(evidence, "command.json")["argv"]
+        schema_path = command[command.index("--output-schema") + 1]
+        self.assertEqual(schema_path, "retrospective-result-schema.json")
 
     def test_completed_episode_gets_its_own_stable_identity(self):
         store = RunStore(self.root / "completed" / "afk")
