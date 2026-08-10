@@ -3212,26 +3212,13 @@ class CandidateValidationCliTest(unittest.TestCase):
             },
         )
         if legacy_attention:
-            store.append_event(
+            store.record_attention_episode(
                 run_id,
-                "run.attention_required",
-                state="attention_required",
-                data={
-                    "checkpoint": "candidate_ready",
-                    "attention": {
-                        "scope": "validation",
-                        "kind": "unavailable",
-                        "summary": "validation is not available in this AFK slice",
-                    },
-                },
-            )
-            store.append_event(
-                run_id,
-                "worker.terminal",
-                data={
-                    "checkpoint": "candidate_ready",
-                    "worker_exit_code": 2,
-                    "worker_result": "attention_required",
+                checkpoint="candidate_ready",
+                attention={
+                    "scope": "validation",
+                    "kind": "unavailable",
+                    "summary": "validation is not available in this AFK slice",
                 },
             )
         return run_id
@@ -3245,7 +3232,7 @@ class CandidateValidationCliTest(unittest.TestCase):
             }
         )
         environment.update(overrides)
-        return subprocess.run(
+        completed = subprocess.run(
             [sys.executable, "-m", "afk", *args],
             cwd=self.repository,
             env=environment,
@@ -3253,6 +3240,29 @@ class CandidateValidationCliTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
+        if args and args[0] == "resume":
+            store = RunStore(self.state_home / "afk")
+            run_id = store.active_run_id()
+            if run_id is not None:
+                projection = store.status(run_id)
+                if "worker_exit_code" not in projection:
+                    store.append_event(
+                        run_id,
+                        "worker.terminal",
+                        data={
+                            "checkpoint": projection["checkpoint"],
+                            "unit": "afk-test.service",
+                            "worker_exit_code": completed.returncode,
+                            "worker_result": (
+                                "completed"
+                                if completed.returncode == 0
+                                else "attention_required"
+                                if completed.returncode == 2
+                                else "failed"
+                            ),
+                        },
+                    )
+        return completed
 
     def run_bootstrap_approval(self, *args, **overrides):
         environment = os.environ.copy()
@@ -3263,7 +3273,7 @@ class CandidateValidationCliTest(unittest.TestCase):
             }
         )
         environment.update(overrides)
-        return subprocess.run(
+        completed = subprocess.run(
             [sys.executable, "-m", "afk.bootstrap_approval", *args],
             cwd=self.repository,
             env=environment,
@@ -3271,6 +3281,28 @@ class CandidateValidationCliTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
+        store = RunStore(self.state_home / "afk")
+        run_id = store.active_run_id()
+        if run_id is not None:
+            projection = store.status(run_id)
+            if "worker_exit_code" not in projection:
+                store.append_event(
+                    run_id,
+                    "worker.terminal",
+                    data={
+                        "checkpoint": projection["checkpoint"],
+                        "unit": "afk-test.service",
+                        "worker_exit_code": completed.returncode,
+                        "worker_result": (
+                            "completed"
+                            if completed.returncode == 0
+                            else "attention_required"
+                            if completed.returncode == 2
+                            else "failed"
+                        ),
+                    },
+                )
+        return completed
 
     def status(self, run_id):
         completed = self.run_afk("status", run_id, "--json")
