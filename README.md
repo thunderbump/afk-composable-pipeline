@@ -79,6 +79,10 @@ trusted_files = [
 timeout_seconds = 2700
 ```
 
+This repository owns that contract at `afk.toml`. Its trusted worker runs
+`scripts/validate.sh` against the exact Candidate through AFK's broker; the
+script runs the complete unittest suite followed by every pre-commit hook.
+
 Every trusted file must be a tracked regular file with the same blob and mode in
 the Candidate and pinned base. AFK materializes those base-owned files outside
 the Candidate checkout and supplies an ephemeral Candidate broker capability.
@@ -135,6 +139,12 @@ hooks:
 .venv/bin/python -m unittest tests.test_cli_surface
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 pre-commit run --all-files
+```
+
+The repository-owned equivalent used by AFK is:
+
+```sh
+./scripts/validate.sh
 ```
 
 Implementation changes require a final two-axis review against

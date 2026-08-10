@@ -1,3 +1,4 @@
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -23,6 +24,22 @@ def contract(trusted_files: str) -> str:
 
 
 class ValidationContractTest(unittest.TestCase):
+    def test_repository_owns_an_executable_validation_contract(self):
+        parsed = parse_validation_contract(
+            (ROOT / "afk.toml").read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(parsed["command"], ["./scripts/validation-worker.py"])
+        for relative in parsed["trusted_files"]:
+            path = ROOT / relative
+            self.assertTrue(path.is_file(), relative)
+            self.assertTrue(os.access(path, os.X_OK), relative)
+
+    def test_repository_validation_preserves_the_candidate_working_directory(self):
+        harness = (ROOT / "scripts" / "validate.sh").read_text(encoding="utf-8")
+
+        self.assertNotIn('cd "$(dirname "$0")/.."', harness)
+
     def test_parses_a_normalized_trusted_validator_closure(self):
         parsed = parse_validation_contract(
             contract('["scripts/validation-worker.sh", "scripts/validate.sh"]')
