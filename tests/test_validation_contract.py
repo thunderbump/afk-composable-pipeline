@@ -1,6 +1,6 @@
+import os
 import sys
 import unittest
-import os
 from pathlib import Path
 
 
@@ -34,6 +34,11 @@ class ValidationContractTest(unittest.TestCase):
             path = ROOT / relative
             self.assertTrue(path.is_file(), relative)
             self.assertTrue(os.access(path, os.X_OK), relative)
+
+    def test_repository_validation_runs_from_the_candidate_root(self):
+        harness = (ROOT / "scripts" / "validate.sh").read_text(encoding="utf-8")
+
+        self.assertIn('cd "$(dirname "$0")/.."', harness)
 
     def test_parses_a_normalized_trusted_validator_closure(self):
         parsed = parse_validation_contract(

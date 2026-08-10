@@ -23,7 +23,8 @@ def main() -> int:
     with socket.socket(socket.AF_UNIX) as client:
         client.connect(capability["socket_path"])
         client.sendall((json.dumps(broker_request) + "\n").encode())
-        response = json.loads(client.makefile("r", encoding="utf-8").readline())
+        with client.makefile("r", encoding="utf-8") as response_stream:
+            response = json.loads(response_stream.readline())
 
     passed = response.get("status") == "completed"
     status = "passed" if passed else "rejected"
