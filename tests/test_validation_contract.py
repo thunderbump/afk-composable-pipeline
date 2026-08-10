@@ -35,10 +35,10 @@ class ValidationContractTest(unittest.TestCase):
             self.assertTrue(path.is_file(), relative)
             self.assertTrue(os.access(path, os.X_OK), relative)
 
-    def test_repository_validation_runs_from_the_candidate_root(self):
+    def test_repository_validation_preserves_the_candidate_working_directory(self):
         harness = (ROOT / "scripts" / "validate.sh").read_text(encoding="utf-8")
 
-        self.assertIn('cd "$(dirname "$0")/.."', harness)
+        self.assertNotIn('cd "$(dirname "$0")/.."', harness)
 
     def test_parses_a_normalized_trusted_validator_closure(self):
         parsed = parse_validation_contract(
