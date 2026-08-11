@@ -597,7 +597,10 @@ class _LinuxDescendantSupervisor:
             return
         try:
             self._pidfds[pid] = _retry_resource_operation(
-                "pidfd_open", self._subject, lambda: os.pidfd_open(pid)
+                "pidfd_open",
+                self._subject,
+                lambda: os.pidfd_open(pid),
+                recover=self._discard_exited,
             )
         except ProcessLookupError:
             pass
@@ -658,7 +661,9 @@ def _proc_children(pid: int, subject: str) -> list[int]:
     return sorted(children)
 
 
-def _retry_resource_operation(operation: str, subject: str, call: Any) -> Any:
+def _retry_resource_operation(
+    operation: str, subject: str, call: Any, *, recover: Any = None
+) -> Any:
     started = time.monotonic()
     attempts = 0
     backoff = 0.05
@@ -669,6 +674,8 @@ def _retry_resource_operation(operation: str, subject: str, call: Any) -> Any:
         except OSError as exc:
             if exc.errno not in _RESOURCE_RETRY_ERRNOS:
                 raise
+            if recover is not None:
+                recover()
             elapsed = time.monotonic() - started
             if elapsed >= _RESOURCE_RETRY_SECONDS:
                 errno_name = errno.errorcode.get(exc.errno, str(exc.errno))
