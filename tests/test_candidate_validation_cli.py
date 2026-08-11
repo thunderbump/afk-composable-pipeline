@@ -2458,6 +2458,24 @@ class CandidateValidationCliTest(unittest.TestCase):
         self.assertEqual(completed.stdout, "a" * 16)
         self.assertEqual(completed.stderr, "b" * 16)
 
+    def test_validation_contract_can_run_as_a_trusted_host_command(self):
+        completed = subprocess.CompletedProcess(["validate"], 0, "", "")
+
+        with patch.object(
+            candidate_validation,
+            "_run_supervised_command",
+            autospec=True,
+            return_value=completed,
+        ) as supervised:
+            candidate_validation._run_contract(
+                ["validate"],
+                cwd=self.repository,
+                environment={"PATH": "/usr/bin:/bin"},
+                timeout_seconds=2,
+            )
+
+        self.assertTrue(supervised.call_args.kwargs["_trusted_host_command"])
+
     def test_supervised_wrapper_forwards_trusted_host_mode_and_translates_errors(
         self,
     ):

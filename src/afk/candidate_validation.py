@@ -849,6 +849,7 @@ def _run_contract(
         environment=environment,
         timeout_seconds=timeout_seconds,
         label="validation",
+        _trusted_host_command=True,
     )
 
 
