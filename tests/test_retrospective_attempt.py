@@ -1781,11 +1781,9 @@ class RetrospectiveAttemptTest(unittest.TestCase):
             run_id="run-001",
             created_at="2026-07-28T10:00:00Z",
         )
-        store.append_event(
+        store.record_completion_episode(
             "run-001",
-            "run.completed",
-            state="completed",
-            data={},
+            completion={"schema_version": 1},
             recorded_at="2026-07-28T10:01:00Z",
         )
         analysis = self.empty_analysis(summary="No actionable findings.")
