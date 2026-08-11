@@ -30,10 +30,13 @@ class ValidationContractTest(unittest.TestCase):
         )
 
         self.assertEqual(parsed["command"], ["./scripts/validation-worker.py"])
+        self.assertEqual(parsed["timeout_seconds"], 5400)
         for relative in parsed["trusted_files"]:
             path = ROOT / relative
             self.assertTrue(path.is_file(), relative)
             self.assertTrue(os.access(path, os.X_OK), relative)
+        worker = (ROOT / "scripts" / "validation-worker.py").read_text(encoding="utf-8")
+        self.assertIn('"timeout_seconds": 5100', worker)
 
     def test_repository_validation_preserves_the_candidate_working_directory(self):
         harness = (ROOT / "scripts" / "validate.sh").read_text(encoding="utf-8")

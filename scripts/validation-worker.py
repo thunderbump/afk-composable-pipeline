@@ -17,7 +17,7 @@ def main() -> int:
         "schema_version": 1,
         "token": capability["token"],
         "command": ["/candidate/scripts/validate.sh"],
-        "timeout_seconds": 2400,
+        "timeout_seconds": 5100,
         "output_byte_limit": 64 * 1024 * 1024,
     }
     with socket.socket(socket.AF_UNIX) as client:

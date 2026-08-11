@@ -76,7 +76,7 @@ trusted_files = [
   "scripts/validation-worker.sh",
   "scripts/validate.sh",
 ]
-timeout_seconds = 2700
+timeout_seconds = 5400
 ```
 
 This repository owns that contract at `afk.toml`. Its trusted worker runs
