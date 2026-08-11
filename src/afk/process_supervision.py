@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import errno
 import json
 import os
+import resource
 import select
 import signal
 import shutil
@@ -29,6 +31,8 @@ _SUPERVISOR_LOCK = threading.Lock()
 _HELPER_PATH = Path(__file__).with_name("process_supervision_helper.py")
 _GUARDIAN_PATH = Path(__file__).with_name("process_supervision_guardian.py")
 _PROTOCOL_BYTE_LIMIT = 256 * 1024 * 1024
+_RESOURCE_RETRY_SECONDS = 30.0
+_RESOURCE_RETRY_ERRNOS = {errno.EAGAIN, errno.EMFILE, errno.ENFILE, errno.ENOMEM}
 
 
 class SupervisedCommandError(RuntimeError):
@@ -232,7 +236,7 @@ def _run_supervised_command_local(
         )
         try:
             descendants.track(process.pid)
-        except SupervisedCommandError:
+        except BaseException:
             descendants.terminate_untracked(process)
             raise
         process_io = BoundedProcessIO(
@@ -592,7 +596,9 @@ class _LinuxDescendantSupervisor:
         if pid in self._pidfds:
             return
         try:
-            self._pidfds[pid] = os.pidfd_open(pid)
+            self._pidfds[pid] = _retry_resource_operation(
+                "pidfd_open", self._subject, lambda: os.pidfd_open(pid)
+            )
         except ProcessLookupError:
             pass
         except OSError as exc:
@@ -622,7 +628,11 @@ class _LinuxDescendantSupervisor:
 def _proc_children(pid: int, subject: str) -> list[int]:
     children: set[int] = set()
     try:
-        tasks = list(Path(f"/proc/{pid}/task").iterdir())
+        tasks = _retry_resource_operation(
+            "proc task discovery",
+            subject,
+            lambda: list(Path(f"/proc/{pid}/task").iterdir()),
+        )
     except FileNotFoundError:
         return []
     except OSError as exc:
@@ -632,7 +642,11 @@ def _proc_children(pid: int, subject: str) -> list[int]:
         ) from exc
     for task in tasks:
         try:
-            values = (task / "children").read_text(encoding="utf-8").split()
+            values = _retry_resource_operation(
+                "proc child discovery",
+                subject,
+                lambda: (task / "children").read_text(encoding="utf-8"),
+            ).split()
         except FileNotFoundError:
             continue
         except OSError as exc:
@@ -642,3 +656,45 @@ def _proc_children(pid: int, subject: str) -> list[int]:
             ) from exc
         children.update(int(value) for value in values if value.isdigit())
     return sorted(children)
+
+
+def _retry_resource_operation(operation: str, subject: str, call: Any) -> Any:
+    started = time.monotonic()
+    attempts = 0
+    backoff = 0.05
+    while True:
+        attempts += 1
+        try:
+            return call()
+        except OSError as exc:
+            if exc.errno not in _RESOURCE_RETRY_ERRNOS:
+                raise
+            elapsed = time.monotonic() - started
+            if elapsed >= _RESOURCE_RETRY_SECONDS:
+                errno_name = errno.errorcode.get(exc.errno, str(exc.errno))
+                raise SupervisedCommandError(
+                    "supervision_unavailable",
+                    (
+                        f"Linux {subject} descendant supervision is unavailable: "
+                        f"operation={operation}, errno={errno_name}, "
+                        f"attempts={attempts}, elapsed={elapsed:.3f}s, "
+                        f"{_descriptor_diagnostics()}"
+                    ),
+                ) from exc
+            time.sleep(min(backoff, _RESOURCE_RETRY_SECONDS - elapsed))
+            backoff = min(backoff * 2, 1.0)
+
+
+def _descriptor_diagnostics() -> str:
+    try:
+        descriptor_count: int | str = len(os.listdir("/proc/self/fd"))
+    except OSError:
+        descriptor_count = "unavailable"
+    try:
+        soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (OSError, ValueError):
+        soft_limit = hard_limit = "unavailable"
+    return (
+        f"open_fds={descriptor_count}, "
+        f"nofile_soft={soft_limit}, nofile_hard={hard_limit}"
+    )
