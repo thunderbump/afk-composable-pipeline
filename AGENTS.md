@@ -49,6 +49,11 @@ instead of copying long instructions into agent responses:
   and [tests/test_candidate_gate.py](tests/test_candidate_gate.py): Gate-level
   expectations
 
+The repository-owned AFK Validation Contract is `afk.toml`; its tracked
+`scripts/validation-worker.py` runs `scripts/validate.sh` against the exact
+Candidate. For an equivalent clean-checkout development check, run
+`./scripts/validate.sh`.
+
 ### Sub-agents
 
 Whenever you use a sub-agent, choose a model appropriate to the task and stay

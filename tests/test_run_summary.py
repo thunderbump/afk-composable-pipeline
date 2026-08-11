@@ -38,6 +38,21 @@ class RunSummaryTest(unittest.TestCase):
     def tearDown(self):
         self.temporary_directory.cleanup()
 
+    def record_attention(self, *, checkpoint="created", attention=None, recorded_at):
+        return self.store.record_attention_episode(
+            "run-001",
+            checkpoint=checkpoint,
+            attention=attention or {},
+            recorded_at=recorded_at,
+        )
+
+    def record_completion(self, completion=None, *, recorded_at):
+        return self.store.record_completion_episode(
+            "run-001",
+            completion=completion or {},
+            recorded_at=recorded_at,
+        )
+
     def test_builds_a_deterministic_bounded_episode_summary_from_durable_facts(self):
         self.store.prepare_effect(
             "run-001",
@@ -72,17 +87,12 @@ class RunSummaryTest(unittest.TestCase):
             },
             recorded_at="2026-07-27T10:01:00Z",
         )
-        self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={
-                "checkpoint": "implemented",
-                "attention": {
-                    "scope": "validation",
-                    "kind": "authorization",
-                    "summary": "Bearer abcdefghijklmnop",
-                },
+        self.record_attention(
+            checkpoint="implemented",
+            attention={
+                "scope": "validation",
+                "kind": "authorization",
+                "summary": "Bearer abcdefghijklmnop",
             },
             recorded_at="2026-07-27T10:02:00Z",
         )
@@ -157,11 +167,7 @@ class RunSummaryTest(unittest.TestCase):
             self.assertNotIn(prohibited, serialized)
 
     def test_builds_current_summary_without_mutating_sealed_v1_summary(self):
-        self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={"checkpoint": "created"},
+        self.record_attention(
             recorded_at="2026-07-27T10:01:00Z",
         )
         v1_summary = canonical_json(
@@ -242,11 +248,7 @@ class RunSummaryTest(unittest.TestCase):
         )
 
     def test_reuses_the_sealed_episode_summary_after_later_artifacts_are_added(self):
-        self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={"checkpoint": "created"},
+        self.record_attention(
             recorded_at="2026-07-27T10:01:00Z",
         )
 
@@ -277,11 +279,7 @@ class RunSummaryTest(unittest.TestCase):
         self.assertEqual(json.loads(second)["evidence"], [])
 
     def test_concurrent_builder_returns_the_cache_sealed_during_reconciliation(self):
-        self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={"checkpoint": "created"},
+        self.record_attention(
             recorded_at="2026-07-27T10:01:00Z",
         )
         other = RunStore(self.store.root)
@@ -333,11 +331,7 @@ class RunSummaryTest(unittest.TestCase):
             "prior evidence\n",
         )
         self.store.seal_evidence("run-001", "attempts/prior")
-        self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={"checkpoint": "created"},
+        self.record_attention(
             recorded_at="2026-07-27T10:01:00Z",
         )
 
@@ -406,17 +400,11 @@ class RunSummaryTest(unittest.TestCase):
         result_path.chmod(0o600)
         result_path.write_text("tampered\n", encoding="utf-8")
 
-        projection = self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={
-                "checkpoint": "created",
-                "attention": {
-                    "scope": "validation",
-                    "kind": "invalid",
-                    "summary": "Validation evidence is invalid",
-                },
+        projection = self.record_attention(
+            attention={
+                "scope": "validation",
+                "kind": "invalid",
+                "summary": "Validation evidence is invalid",
             },
             recorded_at="2026-07-27T10:01:00Z",
         )
@@ -430,11 +418,7 @@ class RunSummaryTest(unittest.TestCase):
             build_run_summary(self.store, "run-001", episode_sequence=2)
 
     def test_seals_and_reuses_a_complete_summary_after_an_interrupted_seal(self):
-        self.store.append_event(
-            "run-001",
-            "run.attention_required",
-            state="attention_required",
-            data={"checkpoint": "created"},
+        self.record_attention(
             recorded_at="2026-07-27T10:01:00Z",
         )
         evidence = f"{RUN_SUMMARY_EVIDENCE_PREFIX}{2:020d}"
@@ -551,11 +535,7 @@ class RunSummaryTest(unittest.TestCase):
         }
 
     def append_completion_episode(self):
-        self.store.append_event(
-            "run-001",
-            "run.completed",
-            state="completed",
-            data={"checkpoint": "completed"},
+        self.record_completion(
             recorded_at="2026-07-27T11:00:00Z",
         )
 
@@ -592,18 +572,12 @@ class RunSummaryTest(unittest.TestCase):
             build_run_summary(self.store, "run-001", episode_sequence=1)
 
     def test_bounds_a_large_completion_fact_and_keeps_the_terminal_episode(self):
-        self.store.append_event(
-            "run-001",
-            "run.completed",
-            state="completed",
-            data={
-                "checkpoint": "completed",
-                "completion": {
-                    "status": "merged",
-                    "detail": [
-                        "x" * 1024 for _ in range((MAX_RUN_SUMMARY_BYTES * 2) // 1024)
-                    ],
-                },
+        self.record_completion(
+            {
+                "status": "merged",
+                "detail": [
+                    "x" * 1024 for _ in range((MAX_RUN_SUMMARY_BYTES * 2) // 1024)
+                ],
             },
             recorded_at="2026-07-27T12:00:00Z",
         )
@@ -638,14 +612,8 @@ class RunSummaryTest(unittest.TestCase):
                 return "leaf"
             return {f"branch-{index}": wide_value(depth - 1) for index in range(16)}
 
-        self.store.append_event(
-            "run-001",
-            "run.completed",
-            state="completed",
-            data={
-                "checkpoint": wide_value(4),
-                "completion": {"status": "merged"},
-            },
+        self.record_attention(
+            checkpoint=wide_value(4),
             recorded_at="2026-07-27T12:00:00Z",
         )
 
@@ -657,16 +625,13 @@ class RunSummaryTest(unittest.TestCase):
         self.assertLessEqual(len(first.encode("utf-8")), MAX_RUN_SUMMARY_BYTES)
         self.assertEqual(summary["episode"]["checkpoint"], "[TRUNCATED]")
         self.assertEqual(summary["projection"]["checkpoint"], "[TRUNCATED]")
-        self.assertEqual(summary["projection"]["completion"], {"status": "merged"})
+        self.assertEqual(summary["projection"]["attention"], {})
 
     def test_bounds_an_oversized_checkpoint_key(self):
         oversized_key = "checkpoint-" + ("x" * MAX_RUN_SUMMARY_BYTES)
         secret_key = "token=checkpoint-key-secret"
-        self.store.append_event(
-            "run-001",
-            "run.completed",
-            state="completed",
-            data={"checkpoint": {oversized_key: "kept", secret_key: "redacted"}},
+        self.record_attention(
+            checkpoint={oversized_key: "kept", secret_key: "redacted"},
             recorded_at="2026-07-27T12:00:00Z",
         )
 
@@ -687,15 +652,10 @@ class RunSummaryTest(unittest.TestCase):
 
     def test_truncates_a_mapping_when_bounded_keys_would_collide(self):
         shared_prefix = "x" * MAX_RUN_SUMMARY_BYTES
-        self.store.append_event(
-            "run-001",
-            "run.completed",
-            state="completed",
-            data={
-                "checkpoint": {
-                    f"{shared_prefix}-first": "first",
-                    f"{shared_prefix}-second": "second",
-                }
+        self.record_attention(
+            checkpoint={
+                f"{shared_prefix}-first": "first",
+                f"{shared_prefix}-second": "second",
             },
             recorded_at="2026-07-27T12:00:00Z",
         )
