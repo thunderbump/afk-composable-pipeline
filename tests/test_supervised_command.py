@@ -26,15 +26,18 @@ class SupervisedCommandTest(unittest.TestCase):
     def test_pidfd_open_recovers_from_transient_resource_pressure(self):
         supervisor = process_supervision._LinuxDescendantSupervisor(0.1, "Codex")
         opened = mock.Mock(side_effect=[OSError(errno.EMFILE, "busy"), 41])
+        supervisor._pidfds = {122: 40}
 
         with (
             mock.patch.object(process_supervision.os, "pidfd_open", opened),
+            mock.patch.object(supervisor, "_discard_exited") as discard_exited,
             mock.patch.object(process_supervision.time, "sleep") as sleep,
         ):
             supervisor._track(123)
 
-        self.assertEqual(supervisor._pidfds, {123: 41})
+        self.assertEqual(supervisor._pidfds, {122: 40, 123: 41})
         self.assertEqual(opened.call_count, 2)
+        discard_exited.assert_called_once_with()
         sleep.assert_called_once()
 
     def test_persistent_resource_pressure_reports_actionable_diagnostics(self):
