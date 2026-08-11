@@ -1,4 +1,5 @@
 import ctypes
+import errno
 import os
 import signal
 import sys
@@ -22,6 +23,102 @@ from afk.process_supervision import (  # noqa: E402
 
 
 class SupervisedCommandTest(unittest.TestCase):
+    def test_pidfd_open_recovers_from_transient_resource_pressure(self):
+        supervisor = process_supervision._LinuxDescendantSupervisor(0.1, "Codex")
+        opened = mock.Mock(side_effect=[OSError(errno.EMFILE, "busy"), 41])
+        supervisor._pidfds = {122: 40}
+
+        with (
+            mock.patch.object(process_supervision.os, "pidfd_open", opened),
+            mock.patch.object(supervisor, "_discard_exited") as discard_exited,
+            mock.patch.object(process_supervision.time, "sleep") as sleep,
+        ):
+            supervisor._track(123)
+
+        self.assertEqual(supervisor._pidfds, {122: 40, 123: 41})
+        self.assertEqual(opened.call_count, 2)
+        discard_exited.assert_called_once_with()
+        sleep.assert_called_once()
+
+    def test_persistent_resource_pressure_reports_actionable_diagnostics(self):
+        supervisor = process_supervision._LinuxDescendantSupervisor(0.1, "Codex")
+        clock = mock.Mock(side_effect=[10.0, 10.0, 40.1])
+
+        with (
+            mock.patch.object(
+                process_supervision.os,
+                "pidfd_open",
+                side_effect=OSError(errno.ENFILE, "busy"),
+            ),
+            mock.patch.object(process_supervision.time, "monotonic", clock),
+            mock.patch.object(process_supervision.time, "sleep"),
+            mock.patch.object(
+                process_supervision, "_descriptor_diagnostics", return_value="fds=7"
+            ),
+            self.assertRaises(SupervisedCommandError) as raised,
+        ):
+            supervisor._track(123)
+
+        self.assertEqual(raised.exception.classification, "supervision_unavailable")
+        details = ("pidfd_open", "ENFILE", "attempts=2", "elapsed=30.100s", "fds=7")
+        for detail in details:
+            self.assertIn(detail, raised.exception.summary)
+
+    def test_proc_discovery_retries_transient_resource_pressure(self):
+        task = mock.Mock()
+        task.__truediv__ = mock.Mock(return_value=task)
+        task.read_text.side_effect = [OSError(errno.EAGAIN, "busy"), "17 19"]
+        task_dir = mock.Mock()
+        task_dir.iterdir.return_value = [task]
+
+        with (
+            mock.patch.object(process_supervision, "Path", return_value=task_dir),
+            mock.patch.object(process_supervision.time, "sleep"),
+        ):
+            self.assertEqual(process_supervision._proc_children(123, "Codex"), [17, 19])
+
+    def test_interruption_during_resource_backoff_is_not_swallowed(self):
+        supervisor = process_supervision._LinuxDescendantSupervisor(0.1, "Codex")
+
+        with (
+            mock.patch.object(
+                process_supervision.os,
+                "pidfd_open",
+                side_effect=OSError(errno.EMFILE, "busy"),
+            ),
+            mock.patch.object(
+                process_supervision.time, "sleep", side_effect=KeyboardInterrupt
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            supervisor._track(123)
+
+    def test_initial_tracking_interruption_cleans_untracked_process_tree(self):
+        process = mock.Mock()
+        descendants = mock.Mock()
+        descendants.track.side_effect = KeyboardInterrupt
+        context = mock.MagicMock()
+        context.__enter__.return_value = descendants
+
+        with (
+            mock.patch.object(
+                process_supervision, "_LinuxDescendantSupervisor", return_value=context
+            ),
+            mock.patch.object(
+                process_supervision.subprocess, "Popen", return_value=process
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            process_supervision._run_supervised_command_local(
+                ["candidate"],
+                cwd=Path.cwd(),
+                environment={},
+                timeout_seconds=1,
+                label="Codex",
+            )
+
+        descendants.terminate_untracked.assert_called_once_with(process)
+
     def test_trusted_host_command_uses_helper_without_bubblewrap(self):
         with mock.patch.object(
             process_supervision.shutil,
@@ -590,7 +687,7 @@ class SupervisedCommandTest(unittest.TestCase):
                     time.sleep(0.01)
                 if not ready.exists():
                     raise AssertionError("detached child was not launched")
-                raise OSError("unavailable")
+                raise OSError(errno.EMFILE, "unavailable")
 
             with (
                 mock.patch.object(
@@ -598,6 +695,7 @@ class SupervisedCommandTest(unittest.TestCase):
                     "pidfd_open",
                     side_effect=fail_after_detach,
                 ),
+                mock.patch.object(process_supervision, "_RESOURCE_RETRY_SECONDS", 0),
                 self.assertRaisesRegex(
                     SupervisedCommandError, "supervision is unavailable"
                 ),

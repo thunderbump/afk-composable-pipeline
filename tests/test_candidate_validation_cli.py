@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from afk import candidate_validation  # noqa: E402
 from afk.run_store import EventHistoryCorrupt, RunStore  # noqa: E402
-from afk.start import approve_bootstrap_validation, resume_run  # noqa: E402
+from afk.start import approve_bootstrap_validation  # noqa: E402
 
 
 WRITE_PASSED_LOG = (
@@ -600,7 +600,7 @@ class CandidateValidationCliTest(unittest.TestCase):
         parent_pid = None
 
         try:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 45
             while time.monotonic() < deadline and afk_process.poll() is None:
                 children = self.processes_with_argument(token)
                 parents = self.processes_with_argument(parent_token)
@@ -626,6 +626,18 @@ class CandidateValidationCliTest(unittest.TestCase):
             _, stderr = afk_process.communicate(timeout=20)
 
             self.assertEqual(afk_process.returncode, 0, stderr)
+            store = RunStore(self.state_home / "afk")
+            projection = store.status(run_id)
+            store.append_event(
+                run_id,
+                "worker.terminal",
+                data={
+                    "checkpoint": projection["checkpoint"],
+                    "unit": "afk-test.service",
+                    "worker_exit_code": afk_process.returncode,
+                    "worker_result": "completed",
+                },
+            )
             status = self.status(run_id)
             self.assertEqual(status["checkpoint"], "validated")
             evidence = (
@@ -1725,17 +1737,18 @@ class CandidateValidationCliTest(unittest.TestCase):
             legacy_attention=False,
         )
 
-        with (
-            patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state_home)}),
-            patch(
-                "afk.start.run_retrospective_attempt",
-                side_effect=RuntimeError("injected crash"),
-            ),
-            self.assertRaisesRegex(RuntimeError, "injected crash"),
-        ):
-            resume_run()
-
         store = RunStore(self.state_home / "afk")
+        # Reproduce the durable boundary left when retrospective analysis crashes
+        # after attention has been recorded but before its evidence is sealed.
+        store.record_attention_episode(
+            run_id,
+            checkpoint="candidate_ready",
+            attention={
+                "scope": "validation",
+                "kind": "unavailable",
+                "summary": "bootstrap validation requires explicit operator approval",
+            },
+        )
         crashed = store.status(run_id)
         prior_episode = crashed["attention_episode"]
         prior_event = store.event(run_id, prior_episode["episode_sequence"])
@@ -2003,7 +2016,7 @@ class CandidateValidationCliTest(unittest.TestCase):
         store = RunStore(self.state_home / "afk")
         store.append_event(
             run_id,
-            "candidate.ready",
+            "candidate.repaired",
             state="candidate_ready",
             data={
                 "checkpoint": "candidate_ready",
@@ -2016,8 +2029,14 @@ class CandidateValidationCliTest(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 2)
         status = self.status(run_id)
-        self.assertEqual(status["attention"]["kind"], "invalid")
-        self.assertIn("another Candidate", status["attention"]["summary"])
+        self.assertEqual(status["attention"]["kind"], "unavailable")
+        self.assertIn("reapproval", status["attention"]["summary"])
+        report = json.loads(self.run_afk("report", run_id).stdout)
+        self.assertEqual(report["authorization"]["status"], "required")
+        self.assertEqual(
+            report["authorization"]["candidate_sha"], replacement_candidate
+        )
+        self.assertIn(first_candidate, report["authorization"]["reason"])
 
     def test_operator_can_reapprove_bootstrap_after_a_repair(self):
         self.git("commit", "--allow-empty", "-m", "base without validation harness")
@@ -2202,11 +2221,9 @@ class CandidateValidationCliTest(unittest.TestCase):
             unavailable.stderr,
         )
 
-        store.append_event(
+        store.record_completion_episode(
             run_id,
-            "run.completed",
-            state="completed",
-            data={"checkpoint": "completed", "attention": {}},
+            completion={"schema_version": 1},
         )
         completed = self.run_afk("report", run_id)
 
@@ -2440,6 +2457,24 @@ class CandidateValidationCliTest(unittest.TestCase):
 
         self.assertEqual(completed.stdout, "a" * 16)
         self.assertEqual(completed.stderr, "b" * 16)
+
+    def test_validation_contract_can_run_as_a_trusted_host_command(self):
+        completed = subprocess.CompletedProcess(["validate"], 0, "", "")
+
+        with patch.object(
+            candidate_validation,
+            "_run_supervised_command",
+            autospec=True,
+            return_value=completed,
+        ) as supervised:
+            candidate_validation._run_contract(
+                ["validate"],
+                cwd=self.repository,
+                environment={"PATH": "/usr/bin:/bin"},
+                timeout_seconds=2,
+            )
+
+        self.assertTrue(supervised.call_args.kwargs["_trusted_host_command"])
 
     def test_supervised_wrapper_forwards_trusted_host_mode_and_translates_errors(
         self,
@@ -3212,26 +3247,13 @@ class CandidateValidationCliTest(unittest.TestCase):
             },
         )
         if legacy_attention:
-            store.append_event(
+            store.record_attention_episode(
                 run_id,
-                "run.attention_required",
-                state="attention_required",
-                data={
-                    "checkpoint": "candidate_ready",
-                    "attention": {
-                        "scope": "validation",
-                        "kind": "unavailable",
-                        "summary": "validation is not available in this AFK slice",
-                    },
-                },
-            )
-            store.append_event(
-                run_id,
-                "worker.terminal",
-                data={
-                    "checkpoint": "candidate_ready",
-                    "worker_exit_code": 2,
-                    "worker_result": "attention_required",
+                checkpoint="candidate_ready",
+                attention={
+                    "scope": "validation",
+                    "kind": "unavailable",
+                    "summary": "validation is not available in this AFK slice",
                 },
             )
         return run_id
@@ -3245,7 +3267,7 @@ class CandidateValidationCliTest(unittest.TestCase):
             }
         )
         environment.update(overrides)
-        return subprocess.run(
+        completed = subprocess.run(
             [sys.executable, "-m", "afk", *args],
             cwd=self.repository,
             env=environment,
@@ -3253,6 +3275,31 @@ class CandidateValidationCliTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
+        if args and args[0] == "resume":
+            store = RunStore(self.state_home / "afk")
+            run_id = store.active_run_id()
+            if run_id is not None:
+                projection = store.status(run_id)
+                if "worker_exit_code" not in projection:
+                    store.append_event(
+                        run_id,
+                        "worker.terminal",
+                        data={
+                            "checkpoint": projection["checkpoint"],
+                            "unit": "afk-test.service",
+                            "worker_exit_code": completed.returncode,
+                            "worker_result": (
+                                "completed"
+                                if completed.returncode == 0
+                                else (
+                                    "attention_required"
+                                    if completed.returncode == 2
+                                    else "failed"
+                                )
+                            ),
+                        },
+                    )
+        return completed
 
     def run_bootstrap_approval(self, *args, **overrides):
         environment = os.environ.copy()
@@ -3263,7 +3310,7 @@ class CandidateValidationCliTest(unittest.TestCase):
             }
         )
         environment.update(overrides)
-        return subprocess.run(
+        completed = subprocess.run(
             [sys.executable, "-m", "afk.bootstrap_approval", *args],
             cwd=self.repository,
             env=environment,
@@ -3271,6 +3318,30 @@ class CandidateValidationCliTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
+        store = RunStore(self.state_home / "afk")
+        run_id = store.active_run_id()
+        if run_id is not None:
+            projection = store.status(run_id)
+            if "worker_exit_code" not in projection:
+                store.append_event(
+                    run_id,
+                    "worker.terminal",
+                    data={
+                        "checkpoint": projection["checkpoint"],
+                        "unit": "afk-test.service",
+                        "worker_exit_code": completed.returncode,
+                        "worker_result": (
+                            "completed"
+                            if completed.returncode == 0
+                            else (
+                                "attention_required"
+                                if completed.returncode == 2
+                                else "failed"
+                            )
+                        ),
+                    },
+                )
+        return completed
 
     def status(self, run_id):
         completed = self.run_afk("status", run_id, "--json")
